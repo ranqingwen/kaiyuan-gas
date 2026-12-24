@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timedelta
@@ -267,6 +268,22 @@ def find_full_date(record: Any) -> str | None:
     return max(found) if found else None
 
 
+def _aware_iso(value: Any) -> str:
+    """把任意时间写法统一成带时区的 ISO 串；解析不了就原样返回。
+
+    缓存里的时间由 ``cache.now_str()`` 用 ``datetime.now()`` 写成，没有时区后缀；
+    这里按本机时区补上（同一台机器写的、同一台机器读，口径一致）。
+    """
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return parsed.isoformat(timespec="seconds")
+
+
 class KaiyuanGasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """一个账号对应一个 coordinator。"""
 
@@ -378,6 +395,19 @@ class KaiyuanGasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             pass
 
     # ------------------------------------------------------------------ 刷新
+    async def _fetch(self, known_months: set[str]) -> dict[str, Any]:
+        """在线拉取一次；连接类失败（读超时 / 被网关拦）隔几秒再试一次。
+
+        默认 24 小时才刷新一次，一次 25 秒读超时就要再白等一整天，所以补一次重试。
+        只重试连接类错误：登录类错误由调用方决定要不要重登，避免反复登录触发风控。
+        """
+        try:
+            return await self.hass.async_add_executor_job(self.client.fetch_all, known_months)
+        except KaiyuanGasConnectionError as err:
+            _LOGGER.debug("在线查询连接失败，5 秒后重试一次: %s", err)
+            await asyncio.sleep(5)
+            return await self.hass.async_add_executor_job(self.client.fetch_all, known_months)
+
     async def _async_update_data(self) -> dict[str, Any]:
         cached = await self.hass.async_add_executor_job(self._load_cache)
         # 缓存里已经有金额的月份，逐期详情不用再拉一遍（历史账期不会变），
@@ -391,7 +421,7 @@ class KaiyuanGasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         raw: dict[str, Any] | None = None
         fetch_err: Exception | None = None
         try:
-            raw = await self.hass.async_add_executor_job(self.client.fetch_all, known_months)
+            raw = await self._fetch(known_months)
         except KaiyuanGasLockedError as err:
             # 账号被锁：绝对不要再重试登录，否则会延长锁定时间
             fetch_err = err
@@ -401,9 +431,7 @@ class KaiyuanGasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.client._session.headers.pop("token", None)  # noqa: SLF001
             try:
                 await self.hass.async_add_executor_job(self.client.login)
-                raw = await self.hass.async_add_executor_job(
-                    self.client.fetch_all, known_months
-                )
+                raw = await self._fetch(known_months)
             except KaiyuanGasError as retry_err:
                 fetch_err = retry_err
         except KaiyuanGasError as err:
@@ -463,9 +491,11 @@ class KaiyuanGasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         ``stamp`` 用于「在线查询失败、退回本地缓存」的分支：那时并没有刷新成功，
         只能沿用缓存里最后一次成功写入的时间，否则界面会显示一个假的「刚刚刷新」。
+        缓存里的时间没有时区后缀，这里统一补成带时区的 ISO 串：时间戳实体和卡片
+        都要带时区的时间，naive 的字符串会让 HA 写状态时直接抛 ValueError。
         """
         if stamp:
-            data["last_refresh"] = str(stamp)
+            data["last_refresh"] = _aware_iso(stamp)
             return data
         value = self.last_refresh or datetime.now().astimezone()
         data["last_refresh"] = value.isoformat(timespec="seconds")

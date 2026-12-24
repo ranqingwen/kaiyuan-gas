@@ -541,6 +541,8 @@ class KaiyuanGasCard extends LitElement {
     const penaltyVal = this._attr("penalty");
     const src = this._attr("data_source");
     const offline = !!src && String(src).indexOf("缓存") >= 0;
+    // 离线原因只在属性里，不放到页面上（太占地方），鼠标悬停按钮就能看到
+    const err = this._attr("last_error");
 
     // 本期账单 = 最近账期 气费 + 垃圾费 + 违约金（取不到就退回最近一次缴费）
     const cur = ul[0] || {};
@@ -667,7 +669,7 @@ class KaiyuanGasCard extends LitElement {
 
         <div class="ft">
           <span>${org}${updated ? " · 最新刷新时间 " + updated : (src ? " · " + src : "")}</span>
-          <button class="rf ${offline ? "off" : ""}" @click=${() => this._refresh()}>${offline ? "⟳ 离线" : "⟳ 刷新"}</button>
+          <button class="rf ${offline ? "off" : ""}" title=${offline && err ? String(err) : ""} @click=${() => this._refresh()}>${offline ? "⟳ 离线" : "⟳ 刷新"}</button>
         </div>
       </div>
     `;

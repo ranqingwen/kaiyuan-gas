@@ -38,12 +38,24 @@ class KaiyuanSensorDescription(SensorEntityDescription):
 
 
 def _as_datetime(value: Any) -> datetime | None:
-    """时间戳实体要的是 datetime，缓存/接口里存的可能是字符串。"""
+    """时间戳实体要的是 datetime，缓存/接口里存的可能是字符串。
+
+    device_class=TIMESTAMP 的实体必须是带时区的 datetime，否则 HA 在写状态时会抛
+    ``Invalid datetime: ... which is missing timezone information``，整个实体的更新
+    都会失败。缓存里的时间是 ``now_str()`` 写的本地时间（没有时区后缀），这里统一
+    按 HA 配置的时区补上。
+    """
     if not value:
         return None
     if isinstance(value, datetime):
-        return value
-    return dt_util.parse_datetime(str(value))
+        parsed = value
+    else:
+        parsed = dt_util.parse_datetime(str(value))
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    return parsed
 
 
 SENSORS: tuple[KaiyuanSensorDescription, ...] = (
@@ -189,6 +201,10 @@ SENSORS: tuple[KaiyuanSensorDescription, ...] = (
             "cache_file": d.get("cache_file"),
             "cache_updated_at": d.get("cache_updated_at"),
             "last_refresh": d.get("last_refresh"),
+            # 卡片只挂主实体这一个实体，「是不是在用缓存」「为什么离线」也得从这里拿，
+            # 否则卡片永远显示「刷新」按钮，看不出已经离线了。
+            "data_source": d.get("data_source"),
+            "last_error": d.get("last_error"),
         },
     ),
     KaiyuanSensorDescription(
